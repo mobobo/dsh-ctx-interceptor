@@ -1,0 +1,9 @@
+# dsh-ctx-interceptor bundle patch.
+# 只插入一行 Host 插件；可调参数写在 profile 的 cordis.patch.yml 里按 id 覆盖。
+# 本轮为实测阶段，debug 先在这里打开；验证完可移到 profile 层。
+- insert:
+    - id: ctx-interceptor
+      name: dsh-ctx-interceptor
+      config:
+        debug: true
+        rules: []
