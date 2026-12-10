@@ -1,6 +1,23 @@
 # dsh-ctx-interceptor
 
-接管 DSH 原生注入点的**改写层**：不关任何原生插件，原生上下文注入 / 记忆注入 / 摘要注入照常发生，本插件插在它们与模型之间，接收产物、按规则改写、再放行。
+> 接管 DeepSeek Harness 原生注入点的**改写层**：原生插件一个都不关，本插件插在「注入」与「模型」之间，接收它们的产物、记录、按需改写、再放行。
+
+<p>
+<img alt="license" src="https://img.shields.io/badge/license-MIT-blue">
+<img alt="dsh" src="https://img.shields.io/badge/DSH-plugin-6f42c1">
+</p>
+
+## 它解决什么
+
+DSH 里模型看到的不只是你打的字，还有一批**注入**：运行环境、技能目录、时间、记忆、压缩摘要、子 agent 汇报、定时提醒……它们散在不同插件里，内容每轮都在变，但没有任何地方能一次看清「这轮到底塞了什么」。
+
+本插件给三个问题的答案：
+
+| 问题 | 在哪看 |
+|---|---|
+| **有哪些注入环节？** | 设置卡片列表（按字符数排序） |
+| **具体注入了什么？** | 每个环节的 ① 原始注入（只读原文） |
+| **我改成了什么？** | ② 我改成（可编辑）+ ③ 生效结果 |
 
 ## 三个接收点
 
@@ -12,9 +29,18 @@
 
 改写发生在**决定阶段**：返回的 `messages` 才是最终落盘并发给模型的那份，所以改写合法、可回放，不是事后篡改日志。
 
-## 设置页（推荐用法）
+## 安装
 
-**设置 → 插件 → 上下文注入拦截器**。卡片会列出本会话观测到的每一个注入环节，每个环节三段：
+```powershell
+# 通过 DSH 插件管理器（本地目录或 GitHub）
+plugin_manager install_bundle target=D:\path\to\dsh-ctx-interceptor
+```
+
+装完**新开会话**生效。改代码后用 `plugin_manager set_plugin` 把该行关掉再打开即可重载，不必重装。
+
+## 设置页
+
+**设置 → 插件 → 上下文注入拦截器**。每个环节三段：
 
 | 段 | 内容 |
 |---|---|
@@ -26,25 +52,27 @@
 
 | 标注 | 含义 | 典型环节 |
 |---|---|---|
-| 固定 | 每次会话内容一致 | （当前实测未出现） |
+| 固定 | 每次会话内容一致 | — |
 | 随工作区变 | 换工作目录或权限预设就变 | `runtime-context`、`skill-catalog`、`agent-instructions` |
 | 随时间变 | 时间戳每次不同，注入时机也不定 | `time-context` |
 | 随记忆增长 | 每轮累积重发，越聊越长 | `session-reference` |
 | 按事件触发 | 只在对应事件发生时才出现 | `subagent-settled`、`schedule`、`compact-checkpoint` |
+
+> 实测 6 个环节里「固定」是 0 个——DSH 的注入基本都是活的。
 
 处理方式：`保留原样` / `替换为下文` / `追加下文` / `丢弃`。改完点保存，下一轮立即生效（不需要重启）。
 
 > 卡片只显示「观测到过」的环节。要看全新会话的完整清单，**开一个新会话**再回来刷新。
 > 观测结果跨插件重载保留；也可以用 `tools/dump-injections.mjs --seed` 从会话日志回填。
 
-## 配置文件（可选，与设置页等价）
+## 配置文件（与设置页等价）
 
 写在 profile 的 `cordis.patch.yml`：
 
 ```yaml
 - id: ctx-interceptor
   config:
-    debug: true                    # 每一步的观测/改写写入 ~/.dsh/ctx-interceptor-debug.log
+    debug: true                    # 观测/改写写入 ~/.dsh/ctx-interceptor-debug.log
     identity:
       enabled: false
       text: '你是……'
@@ -67,7 +95,7 @@
 
 `action` 取值：`keep` / `drop` / `replace` / `append`。
 
-## 状态文件
+## 状态文件与端点
 
 | 文件 | 内容 |
 |---|---|
@@ -75,12 +103,21 @@
 | `~/.dsh/ctx-interceptor/overrides.json` | 设置页保存的改写 |
 | `~/.dsh/ctx-interceptor-debug.log` | `debug: true` 时的逐事件记录 |
 
-## 端点
-
 | 方法 | 路径 | 作用 |
 |---|---|---|
-| GET | `/ctx-interceptor/state` | 观测到的环节 + 当前覆盖 |
+| GET | `/ctx-interceptor/state` | 观测到的环节 + 当前覆盖 + 确定性标注 |
 | POST | `/ctx-interceptor/override` | 保存单个环节的改写（带同源校验） |
+
+## 工具
+
+`tools/dump-injections.mjs`：直接解压会话日志（**多帧 zstd**，按魔数 `28 B5 2F FD` 切帧），列出所有 `user/message` 注入的 kind 与内容。
+
+```powershell
+$env:ELECTRON_RUN_AS_NODE=1
+& $env:DSH_NODE_EXECUTABLE tools/dump-injections.mjs "<session.v4.jsonl.zstd>" [--seed]
+```
+
+`--seed` 会把每个 kind 的最新内容写进 `observed.json`，让设置卡片立刻有内容。
 
 ## 已知边界
 
@@ -89,11 +126,6 @@
 3. `llm/stream` 的改写依赖 `options` 未被调用方冻结；被冻结时跳过并记 warn。
 4. 摘要改写只能改「摘要怎么写」，不能改「何时压缩 / 保留多少」——后者需自写 `CompactionEngine` 后端。
 
-## 工具
+## License
 
-`tools/dump-injections.mjs`：直接解压会话日志（多帧 zstd），列出所有 `user/message` 注入的 kind 与内容。
-
-```powershell
-$env:ELECTRON_RUN_AS_NODE=1
-& "$env:DSH_NODE_EXECUTABLE" tools/dump-injections.mjs "<session.v4.jsonl.zstd 路径>"
-```
+[MIT](LICENSE)
